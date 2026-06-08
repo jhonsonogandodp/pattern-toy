@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Generador de Patrones</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: #0d0d12;
+    color: #eee;
+    overflow: hidden;
+    height: 100vh;
+  }
+  canvas { display: block; cursor: crosshair; }
+
+  #panel {
+    position: fixed;
+    top: 16px;
+    left: 16px;
+    background: rgba(20,20,28,0.75);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    z-index: 10;
+    min-width: 220px;
+  }
+  #panel h1 { font-size: 15px; font-weight: 600; margin-bottom: 4px; }
+  #panel label { font-size: 12px; color: #aaa; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #panel input[type=range] { flex: 1; accent-color: #7c5cff; }
+  .palette { display: flex; gap: 6px; flex-wrap: wrap; }
+  .swatch {
+    width: 26px; height: 26px; border-radius: 8px; cursor: pointer;
+    border: 2px solid transparent; transition: transform .15s;
+  }
+  .swatch:hover { transform: scale(1.1); }
+  .swatch.active { border-color: #fff; }
+  button {
+    background: #7c5cff;
+    color: white;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 13px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: background .15s;
+  }
+  button:hover { background: #6748e6; }
+  button.secondary { background: rgba(255,255,255,0.08); color: #ddd; }
+  button.secondary:hover { background: rgba(255,255,255,0.16); }
+  .row { display: flex; gap: 8px; }
+  #hint {
+    position: fixed;
+    bottom: 16px;
+    left: 16px;
+    font-size: 12px;
+    color: #888;
+    z-index: 10;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="panel">
+  <h1>✨ Generador de Patrones</h1>
+  <label>Tamaño de trazo <input id="size" type="range" min="2" max="60" value="14"></label>
+  <label>Velocidad de desvanecido <input id="fade" type="range" min="1" max="40" value="6"></label>
+  <label>Simetría <input id="symmetry" type="range" min="1" max="12" value="6" step="1"></label>
+  <div class="palette" id="palette"></div>
+  <div class="row">
+    <button id="clear" class="secondary">Limpiar</button>
+    <button id="save">Guardar PNG</button>
+  </div>
+</div>
+<div id="hint">Mueve el mouse o el dedo para dibujar · Toca/arrastra para crear patrones</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function resize() {
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+}
+resize();
+addEventListener('resize', resize);
+
+// background fade for trail effect
+ctx.fillStyle = '#0d0d12';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+const palettes = [
+  ['#7c5cff', '#ff5ca8', '#5cffd9', '#ffd95c'],
+  ['#ff6b6b', '#ffd166', '#06d6a0', '#118ab2'],
+  ['#f72585', '#7209b7', '#3a0ca3', '#4cc9f0'],
+  ['#ffafcc', '#a2d2ff', '#bde0fe', '#cdb4db'],
+  ['#fb5607', '#ff006e', '#8338ec', '#3a86ff'],
+];
+
+let currentPalette = palettes[0];
+const paletteEl = document.getElementById('palette');
+
+function renderPaletteSwatches() {
+  paletteEl.innerHTML = '';
+  palettes.forEach((pal, i) => {
+    const sw = document.createElement('div');
+    sw.className = 'swatch' + (pal === currentPalette ? ' active' : '');
+    sw.style.background = `linear-gradient(135deg, ${pal[0]}, ${pal[2]})`;
+    sw.onclick = () => { currentPalette = pal; renderPaletteSwatches(); };
+    paletteEl.appendChild(sw);
+  });
+}
+renderPaletteSwatches();
+
+const sizeInput = document.getElementById('size');
+const fadeInput = document.getElementById('fade');
+const symInput = document.getElementById('symmetry');
+
+let drawing = false;
+let hue = 0;
+let lastX = null, lastY = null;
+
+function colorAt(t) {
+  // blend between palette colors based on t (0..1)
+  const cols = currentPalette;
+  const scaled = t * (cols.length - 1);
+  const i = Math.floor(scaled) % cols.length;
+  return cols[i];
+}
+
+function hexToRgb(hex) {
+  const v = parseInt(hex.slice(1), 16);
+  return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+}
+
+function lerpColor(a, b, t) {
+  const ca = hexToRgb(a), cb = hexToRgb(b);
+  return `rgb(${Math.round(ca[0]+(cb[0]-ca[0])*t)},${Math.round(ca[1]+(cb[1]-ca[1])*t)},${Math.round(ca[2]+(cb[2]-ca[2])*t)})`;
+}
+
+function drawAt(x, y) {
+  const cx = canvas.width / 2;
+  const cy = canvas.height / 2;
+  const sym = parseInt(symInput.value, 10);
+  const r = parseInt(sizeInput.value, 10);
+
+  hue = (hue + 0.6) % 100;
+  const t = hue / 100;
+  const palLen = currentPalette.length;
+  const idx = Math.floor(t * (palLen - 1));
+  const color = lerpColor(currentPalette[idx], currentPalette[(idx + 1) % palLen], (t * (palLen - 1)) % 1);
+
+  const dx = x - cx;
+  const dy = y - cy;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  const angle = Math.atan2(dy, dx);
+
+  ctx.shadowBlur = r * 1.5;
+  ctx.shadowColor = color;
+  ctx.fillStyle = color;
+
+  for (let i = 0; i < sym; i++) {
+    const a = angle + (Math.PI * 2 * i) / sym;
+    const px = cx + Math.cos(a) * dist;
+    const py = cy + Math.sin(a) * dist;
+    ctx.beginPath();
+    ctx.arc(px, py, r / 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // mirrored reflection for richer pattern
+    const a2 = -angle + (Math.PI * 2 * i) / sym;
+    const px2 = cx + Math.cos(a2) * dist;
+    const py2 = cy + Math.sin(a2) * dist;
+    ctx.beginPath();
+    ctx.arc(px2, py2, r / 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowBlur = 0;
+}
+
+function fadeCanvas() {
+  const alpha = parseInt(fadeInput.value, 10) / 1000;
+  ctx.fillStyle = `rgba(13,13,18,${alpha})`;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+}
+
+function loop() {
+  fadeCanvas();
+  requestAnimationFrame(loop);
+}
+loop();
+
+function getPos(e) {
+  if (e.touches && e.touches.length) {
+    return [e.touches[0].clientX, e.touches[0].clientY];
+  }
+  return [e.clientX, e.clientY];
+}
+
+function pointerDown(e) {
+  drawing = true;
+  const [x, y] = getPos(e);
+  lastX = x; lastY = y;
+  drawAt(x, y);
+}
+function pointerMove(e) {
+  if (!drawing) return;
+  e.preventDefault();
+  const [x, y] = getPos(e);
+  // interpolate between last point and current for smooth lines
+  const steps = 4;
+  for (let i = 1; i <= steps; i++) {
+    const ix = lastX + (x - lastX) * (i / steps);
+    const iy = lastY + (y - lastY) * (i / steps);
+    drawAt(ix, iy);
+  }
+  lastX = x; lastY = y;
+}
+function pointerUp() { drawing = false; lastX = lastY = null; }
+
+canvas.addEventListener('mousedown', pointerDown);
+canvas.addEventListener('mousemove', pointerMove);
+window.addEventListener('mouseup', pointerUp);
+
+canvas.addEventListener('touchstart', pointerDown, { passive: false });
+canvas.addEventListener('touchmove', pointerMove, { passive: false });
+canvas.addEventListener('touchend', pointerUp);
+
+document.getElementById('clear').onclick = () => {
+  ctx.fillStyle = '#0d0d12';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+};
+
+document.getElementById('save').onclick = () => {
+  const link = document.createElement('a');
+  link.download = `patron-${Date.now()}.png`;
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+};
+</script>
+</body>
+</html>
